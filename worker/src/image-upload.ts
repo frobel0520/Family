@@ -205,6 +205,28 @@ function stripWebpMetadata(bytes: Uint8Array): Uint8Array {
 	return out;
 }
 
+function indexOfAscii(bytes: Uint8Array, needle: string): number {
+	const target = Array.from(needle, (c) => c.charCodeAt(0));
+	outer: for (let i = 0; i + target.length <= bytes.length; i++) {
+		for (let j = 0; j < target.length; j++) {
+			if (bytes[i + j] !== target[j]) continue outer;
+		}
+		return i;
+	}
+	return -1;
+}
+
+/** 已知會帶 GPS、相機或文字資訊的區塊特徵。只在 strip 沒有改動檔案時才檢查。 */
+export function containsMetadataSignature(bytes: Uint8Array, mimeType: AllowedImageMimeType): boolean {
+	const signatures =
+		mimeType === "image/jpeg"
+			? ["Exif\0\0", "http://ns.adobe.com/xap/", "Photoshop 3.0"]
+			: mimeType === "image/png"
+				? ["eXIf", "tEXt", "zTXt", "iTXt"]
+				: ["EXIF", "XMP "];
+	return signatures.some((signature) => indexOfAscii(bytes, signature) !== -1);
+}
+
 function detectImageMimeType(bytes: Uint8Array): AllowedImageMimeType | null {
 	// JPEG: FF D8 FF
 	if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
@@ -288,6 +310,12 @@ export function validateBase64Image(
 			: mimeType === "image/png"
 				? stripPngMetadata(bytes)
 				: stripWebpMetadata(bytes);
+
+	// 結構解析失敗時 strip 會原樣回傳；這時若仍看得到中繼資料特徵就拒收（fail closed），
+	// 避免格式異常的檔案把 GPS 等資訊原封不動寫進 repo。
+	if (sanitized === bytes && containsMetadataSignature(bytes, mimeType)) {
+		throw new ImageUploadError("無法移除圖片中的中繼資料（例如 GPS），請重新匯出圖片後再上傳", 400);
+	}
 
 	return {
 		base64: sanitized === bytes ? stripped : bytesToBase64(sanitized),
