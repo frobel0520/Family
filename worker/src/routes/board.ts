@@ -151,12 +151,17 @@ function imageSummary(count: number): string {
 	return count > 1 ? `📷 傳了 ${count} 張照片` : "📷 傳了一張照片";
 }
 
-/** 刪除權限：擁有者一律可以；有 authorEmail 用 email 比對，舊資料退回名字比對。 */
-function canDelete(session: { isOwner: boolean; email: string; name: string }, target: { author: string; authorEmail?: string }): boolean {
+/**
+ * 刪除權限：擁有者一律可以；其他人用 authorEmail 比對。
+ * 舊資料沒有 authorEmail 時只有擁有者能刪：顯示名稱可以改成別人的暱稱，不能當身分（與編輯規則一致）。
+ */
+export function canDelete(session: { isOwner: boolean; email: string }, target: { authorEmail?: string }): boolean {
 	if (session.isOwner) return true;
-	if (target.authorEmail) return target.authorEmail === session.email.toLowerCase();
-	return target.author === session.name;
+	return Boolean(target.authorEmail) && target.authorEmail === session.email.toLowerCase();
 }
+
+/** 貼文與留言的字數上限，與編輯（board-edit.ts）一致。 */
+export const MAX_CONTENT_LENGTH = 5000;
 
 export async function handleListBoardPosts(request: Request, env: Env): Promise<Response> {
 	const auth = await requireSession(request, env);
@@ -187,6 +192,9 @@ export async function handleCreateBoardPost(request: Request, env: Env, ctx: Exe
 	const images = collectImages(body);
 	if (!content && images.length === 0) {
 		return jsonResponse({ error: "貼文要有文字或圖片" }, 400);
+	}
+	if (content.length > MAX_CONTENT_LENGTH) {
+		return jsonResponse({ error: `貼文最多 ${MAX_CONTENT_LENGTH} 字` }, 400);
 	}
 
 	const postId = crypto.randomUUID();
@@ -337,8 +345,19 @@ export async function handleCreateBoardComment(request: Request, env: Env, ctx: 
 	if (!content && images.length === 0) {
 		return jsonResponse({ error: "留言要有文字或圖片" }, 400);
 	}
+	if (content.length > MAX_CONTENT_LENGTH) {
+		return jsonResponse({ error: `留言最多 ${MAX_CONTENT_LENGTH} 字` }, 400);
+	}
 	const postId = body.postId;
 	const commentId = crypto.randomUUID();
+
+	// 先確認貼文存在再傳圖，避免留言失敗卻在 repo 留下孤兒圖片
+	if (images.length > 0) {
+		const existing = await readJsonArrayFile<BoardPost>(env, "data/board.json");
+		if (!existing.some((p) => p.id === postId)) {
+			return jsonResponse({ error: "Post not found" }, 404);
+		}
+	}
 
 	// 先傳圖，圖傳失敗就整則留言不送出
 	let imagePaths: string[];
