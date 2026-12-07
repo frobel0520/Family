@@ -14,7 +14,7 @@
     "emoji-picker-element-data": "^1.8.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
-    "react-router-dom": "7.18.4"
+    "react-router-dom": "7.18.7"
   },
   "devDependencies": {
     "@types/node": "^24.13.2",
