@@ -9,5 +9,3 @@ export const RECIPE_CATEGORIES = [
 	"飲料",
 	"湯品",
 ] as const;
-
-export type RecipeCategory = (typeof RECIPE_CATEGORIES)[number];
