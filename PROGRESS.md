@@ -4,7 +4,7 @@
 
 ## 下一步
 
-- [x] 【高】SEC-P1-20261031（[ADR-001](docs/adr-001-worker-same-origin-frontend.md)）：Worker 已部署，舊 Pages 轉址已退役；Owner 回報 #15 手機流程實測完成。[正式首頁與登入前後 API 已量測](docs/evidence/2026-11-24-production-latency.md)，登入 `/api/me` p50／p95 為 80／102 ms。
+- [x] 【高】SEC-P1-20261031（[ADR-001](docs/adr-001-worker-same-origin-frontend.md)）：Worker 已部署，舊 Pages 轉址已退役；Owner 回報 #15 手機流程實測完成。[公開首頁與靜態資產小樣本量測](docs/evidence/perf-same-origin-20261123.md)；[正式首頁與登入前後 API 已量測](docs/evidence/2026-11-24-production-latency.md)，登入 `/api/me` p50／p95 為 80／102 ms。
 
 ## 選做（手機驗證，Owner 2026-11-26 決定；資安相關除外）
 

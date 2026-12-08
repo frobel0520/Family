@@ -43,6 +43,7 @@
 ## 效能
 
 - 既有 fixture 測試量測 `/api/me`（含名單檢查）暖啟動 50 筆樣本的 p50／p95，門檻 p95 < 100 ms，改版後仍通過；這是 Miniflare fixture，不代表正式環境延遲。
+- 2026-11-23 的公開同源首頁與靜態資產小樣本量測見[量測紀錄](evidence/perf-same-origin-20261123.md)。
 - 正式環境量測（2026-11-24）：首頁 LCP p50／p95 冷快取為 320／376 ms、暖快取為 296／316 ms；未登入 `/api/me`（HTTP 401）為 67／73 ms，已登入（HTTP 200）為 80／102 ms。[量測紀錄](evidence/2026-11-24-production-latency.md)
 
 ## 上線順序與 rollback
