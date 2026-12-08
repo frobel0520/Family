@@ -13,11 +13,6 @@ Live app: served by the Family Worker on `workers.dev` (login required; the old 
 
 </div>
 
-<!-- TODO: swap in real screenshots (board / recipes / settings), redact any visible names/photos first -->
-<p align="center">
-  <img src="docs/screenshot-placeholder.png" alt="Screenshot coming soon" width="720">
-</p>
-
 ---
 
 ## Main features and content
