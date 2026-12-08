@@ -261,14 +261,6 @@
 
 /* ---------- Cards / forms ---------- */
 
-.card {
-	background: var(--card);
-	border: 1px solid var(--border);
-	border-radius: var(--radius);
-	box-shadow: var(--shadow);
-	padding: 1rem;
-}
-
 .board-form {
 	display: flex;
 	flex-direction: column;

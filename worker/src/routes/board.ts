@@ -1,6 +1,13 @@
 import { requireSession } from "../session";
-import { readJsonArrayFile, updateJsonArrayFile, putBase64File, GithubApiError } from "../github-contents";
+import {
+	readJsonArrayFile,
+	updateJsonArrayFile,
+	putBase64File,
+	deleteFileIfExists,
+	GithubApiError,
+} from "../github-contents";
 import { BoardEditError, editBoardPost } from "../board-edit";
+import { ImageUploadError, MAX_IMAGE_BYTES, validateBase64Image } from "../image-upload";
 import { jsonResponse } from "../response";
 import { excerpt, notifyAll, notifyEmail } from "../notify";
 import { imageProxyUrl } from "../image-url";
@@ -115,15 +122,28 @@ function collectImages(body: { imageBase64?: string; imagesBase64?: unknown }): 
 	return list.slice(0, MAX_IMAGES);
 }
 
-/** 依序把圖片存進 repo（一張一個 commit）。任何一張失敗就丟錯，呼叫端不會寫 board.json。 */
+/** 依序驗證並把圖片存進 repo（一張一個 commit）。先全部驗證完才寫入，避免半套 commit。 */
 async function putImages(env: Env, images: string[], pathFor: (index: number) => string, message: string): Promise<string[]> {
+	const validated = images.map((image) => validateBase64Image(image, MAX_IMAGE_BYTES).base64);
 	const paths: string[] = [];
-	for (const [index, image] of images.entries()) {
+	for (const [index, base64] of validated.entries()) {
 		const path = pathFor(index);
-		await putBase64File(env, path, image.replace(/^data:.*;base64,/s, ""), message);
+		await putBase64File(env, path, base64, message);
 		paths.push(path);
 	}
 	return paths;
+}
+
+/** 刪貼文或留言後，盡力清除 Family-data 中對應的 images/board/... 附圖（單檔失敗不影響刪除結果）。 */
+async function deleteBoardImagesBestEffort(env: Env, paths: readonly string[], message: string): Promise<void> {
+	const uniqueBoardPaths = [...new Set(paths)].filter((p) => p.startsWith("images/board/") && !p.includes(".."));
+	for (const path of uniqueBoardPaths) {
+		try {
+			await deleteFileIfExists(env, path, message);
+		} catch {
+			// Best-effort cleanup: never fail post/comment deletion after board.json succeeded.
+		}
+	}
 }
 
 /** 通知內文：沒文字時用照片張數描述。 */
@@ -131,12 +151,17 @@ function imageSummary(count: number): string {
 	return count > 1 ? `📷 傳了 ${count} 張照片` : "📷 傳了一張照片";
 }
 
-/** 刪除權限：擁有者一律可以；有 authorEmail 用 email 比對，舊資料退回名字比對。 */
-function canDelete(session: { isOwner: boolean; email: string; name: string }, target: { author: string; authorEmail?: string }): boolean {
+/**
+ * 刪除權限：擁有者一律可以；其他人用 authorEmail 比對。
+ * 舊資料沒有 authorEmail 時只有擁有者能刪：顯示名稱可以改成別人的暱稱，不能當身分（與編輯規則一致）。
+ */
+export function canDelete(session: { isOwner: boolean; email: string }, target: { authorEmail?: string }): boolean {
 	if (session.isOwner) return true;
-	if (target.authorEmail) return target.authorEmail === session.email.toLowerCase();
-	return target.author === session.name;
+	return Boolean(target.authorEmail) && target.authorEmail === session.email.toLowerCase();
 }
+
+/** 貼文與留言的字數上限，與編輯（board-edit.ts）一致。 */
+export const MAX_CONTENT_LENGTH = 5000;
 
 export async function handleListBoardPosts(request: Request, env: Env): Promise<Response> {
 	const auth = await requireSession(request, env);
@@ -168,16 +193,27 @@ export async function handleCreateBoardPost(request: Request, env: Env, ctx: Exe
 	if (!content && images.length === 0) {
 		return jsonResponse({ error: "貼文要有文字或圖片" }, 400);
 	}
+	if (content.length > MAX_CONTENT_LENGTH) {
+		return jsonResponse({ error: `貼文最多 ${MAX_CONTENT_LENGTH} 字` }, 400);
+	}
 
 	const postId = crypto.randomUUID();
 
 	// 先傳圖，圖傳失敗就整篇不發（不會出現「有貼文沒圖」的半套狀態）
-	const imagePaths = await putImages(
-		env,
-		images,
-		(i) => `images/board/${postId}-${i + 1}.jpg`,
-		`board: image for post by ${auth.session.name}`,
-	);
+	let imagePaths: string[];
+	try {
+		imagePaths = await putImages(
+			env,
+			images,
+			(i) => `images/board/${postId}-${i + 1}.jpg`,
+			`board: image for post by ${auth.session.name}`,
+		);
+	} catch (err) {
+		if (err instanceof ImageUploadError) {
+			return jsonResponse({ error: err.message }, err.status);
+		}
+		throw err;
+	}
 
 	const now = new Date().toISOString();
 	const newPost: BoardPost = {
@@ -247,6 +283,16 @@ export async function handleDeleteBoardPost(request: Request, env: Env): Promise
 		`board: delete post by ${target.author} (removed by ${auth.session.name})`,
 	);
 
+	const imagesToDelete = [
+		...imagePathsOf(target),
+		...(target.comments ?? []).flatMap((c) => imagePathsOf(c)),
+	];
+	await deleteBoardImagesBestEffort(
+		env,
+		imagesToDelete,
+		`board: delete image for removed post by ${target.author}`,
+	);
+
 	return jsonResponse({ ok: true });
 }
 
@@ -299,16 +345,35 @@ export async function handleCreateBoardComment(request: Request, env: Env, ctx: 
 	if (!content && images.length === 0) {
 		return jsonResponse({ error: "留言要有文字或圖片" }, 400);
 	}
+	if (content.length > MAX_CONTENT_LENGTH) {
+		return jsonResponse({ error: `留言最多 ${MAX_CONTENT_LENGTH} 字` }, 400);
+	}
 	const postId = body.postId;
 	const commentId = crypto.randomUUID();
 
+	// 先確認貼文存在再傳圖，避免留言失敗卻在 repo 留下孤兒圖片
+	if (images.length > 0) {
+		const existing = await readJsonArrayFile<BoardPost>(env, "data/board.json");
+		if (!existing.some((p) => p.id === postId)) {
+			return jsonResponse({ error: "Post not found" }, 404);
+		}
+	}
+
 	// 先傳圖，圖傳失敗就整則留言不送出
-	const imagePaths = await putImages(
-		env,
-		images,
-		(i) => `images/board/comments/${commentId}-${i + 1}.jpg`,
-		`board: comment image by ${auth.session.name}`,
-	);
+	let imagePaths: string[];
+	try {
+		imagePaths = await putImages(
+			env,
+			images,
+			(i) => `images/board/comments/${commentId}-${i + 1}.jpg`,
+			`board: comment image by ${auth.session.name}`,
+		);
+	} catch (err) {
+		if (err instanceof ImageUploadError) {
+			return jsonResponse({ error: err.message }, err.status);
+		}
+		throw err;
+	}
 
 	const newComment: BoardComment = {
 		id: commentId,
@@ -324,12 +389,14 @@ export async function handleCreateBoardComment(request: Request, env: Env, ctx: 
 	await updateJsonArrayFile<BoardPost>(
 		env,
 		"data/board.json",
-		(posts) =>
-			posts.map((p) => {
+		(posts) => {
+			found = false;
+			return posts.map((p) => {
 				if (p.id !== postId) return p;
 				found = true;
 				return { ...p, comments: [...(p.comments ?? []), newComment] };
-			}),
+			});
+		},
 		`board: comment by ${auth.session.name}`,
 	);
 	if (!found) {
@@ -381,8 +448,10 @@ export async function handleToggleBoardReaction(request: Request, env: Env, ctx:
 	await updateJsonArrayFile<BoardPost>(
 		env,
 		"data/board.json",
-		(posts) =>
-			posts.map((p) => {
+		(posts) => {
+			target = null;
+			updated = [];
+			return posts.map((p) => {
 				if (p.id !== postId) return p;
 				target = p;
 				updated = toggleReaction(p.reactions ?? [], emoji, {
@@ -390,7 +459,8 @@ export async function handleToggleBoardReaction(request: Request, env: Env, ctx:
 					name: auth.session.name,
 				});
 				return { ...p, reactions: updated };
-			}),
+			});
+		},
 		`board: reaction ${emoji} by ${auth.session.name}`,
 	);
 	if (!target) {
@@ -451,6 +521,12 @@ export async function handleDeleteBoardComment(request: Request, env: Env): Prom
 				p.id === postId ? { ...p, comments: (p.comments ?? []).filter((c) => c.id !== commentId) } : p,
 			),
 		`board: delete comment by ${target.author} (removed by ${auth.session.name})`,
+	);
+
+	await deleteBoardImagesBestEffort(
+		env,
+		imagePathsOf(target),
+		`board: delete image for removed comment by ${target.author}`,
 	);
 
 	return jsonResponse({ ok: true });
